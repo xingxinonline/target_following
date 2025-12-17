@@ -1,0 +1,343 @@
+# PiMCHIP-S300 多模态目标追踪系统 - 完整配置文件
+# Version: 1.0
+# Date: 2025-12-17
+# 阶段: PC原型验证
+# 目标: 准确率最大化
+
+# ============================================================================
+# 系统输入配置
+# ============================================================================
+input:
+  width: 640
+  height: 480
+  fps: 30
+  format: "RGB"
+
+# ============================================================================
+# Layer 1: 检测模块配置
+# ============================================================================
+detection:
+  # ============ 人脸检测 ============
+  face:
+    model: "UltraFace-RFB-320"
+    model_path: "models/ultraface_rfb_320.onnx"
+    input:
+      size: [320, 240]
+      format: "RGB"
+      normalize:
+        mean: [127.0, 127.0, 127.0]
+        std: [128.0, 128.0, 128.0]
+    output:
+      format: "xyxy_normalized"
+    thresholds:
+      confidence: 0.7
+      nms_iou: 0.3
+    performance:
+      model_size: "2MB"
+      target_latency: 10 # ms
+
+  # ============ 人体检测 ============
+  body:
+    model: "YOLO-FastestV2"
+    model_path: "models/yolo_fastestv2.onnx"
+    input:
+      size: [320, 320]
+      format: "RGB"
+      normalize:
+        scale: 0.00392156 # 1/255
+    output:
+      format: "xyxy"
+      class_filter: [0] # person only
+    thresholds:
+      confidence: 0.5
+      nms_iou: 0.45
+    performance:
+      model_size: "5MB"
+      target_latency: 15 # ms
+
+# ============================================================================
+# Layer 2: 质量评估配置
+# ============================================================================
+quality:
+  # ============ 人脸质量 ============
+  face:
+    # q_f = 0.35×geo + 0.35×clr + 0.30×occ
+    weights:
+      geometry: 0.35
+      clarity: 0.35
+      occlusion: 0.30
+
+    geometry:
+      min_size: 40 # pixels
+      optimal_size: [80, 150]
+      max_angle: 30 # degrees
+
+    clarity:
+      method: "laplacian_variance"
+      blur_threshold: 50
+      clear_threshold: 500
+
+    occlusion:
+      landmark_weight: 0.6
+      skin_ratio_weight: 0.4
+
+  # ============ 人体质量 ============
+  body:
+    # q_b = 0.25×area + 0.40×comp + 0.20×blur + 0.15×ar
+    weights:
+      area_ratio: 0.25
+      completeness: 0.40
+      blur: 0.20
+      aspect_ratio: 0.15
+
+    area_ratio:
+      min_ratio: 0.01
+      optimal_range: [0.05, 0.30]
+
+    completeness:
+      edge_margin: 5 # pixels
+      truncation_penalty: 0.25
+
+    aspect_ratio:
+      optimal: 0.45
+      sigma: 0.2
+
+# ============================================================================
+# Layer 3: 特征提取配置
+# ============================================================================
+feature:
+  # ============ 深度特征 ============
+  face_embedding:
+    model: "MobileFaceNet"
+    model_path: "models/mobilefacenet.onnx"
+    input_size: [112, 112]
+    output_dim: 128
+    normalize:
+      mean: [127.5, 127.5, 127.5]
+      std: [127.5, 127.5, 127.5]
+    l2_normalize: true
+    execution_interval: 2 # 每2帧
+    min_quality_threshold: 0.5 # 最低质量要求
+
+  body_embedding:
+    model: "OSNet-x0.25"
+    model_path: "models/osnet_x0_25.onnx"
+    input_size: [256, 128] # H x W
+    output_dim: 256
+    normalize:
+      mean: [0.485, 0.456, 0.406]
+      std: [0.229, 0.224, 0.225]
+    l2_normalize: true
+    execution_interval: 2 # 每2帧
+
+  # ============ 传统特征 ============
+  traditional:
+    color_histogram:
+      color_space: "HSV"
+      bins: 16
+      output_dim: 48
+      normalize: "L1"
+
+    lbp_texture:
+      radius: 1
+      n_points: 8
+      method: "uniform"
+      output_dim: 16
+      normalize: "L1"
+
+    geometry:
+      output_dim: 8
+      features:
+        - center_x_norm
+        - center_y_norm
+        - width_norm
+        - height_norm
+        - aspect_ratio
+        - area_ratio
+        - left_margin
+        - top_margin
+
+  # ============ 特征融合 ============
+  fusion:
+    deep_weight: 0.6
+    traditional_weight: 0.4
+
+    traditional_internal:
+      color: 0.50
+      lbp: 0.30
+      geometry: 0.20
+
+# ============================================================================
+# Layer 4: 轨迹预测配置 (Kalman Filter)
+# ============================================================================
+kalman:
+  state_dim: 7 # [u, v, s, r, u̇, v̇, ṡ]
+  measurement_dim: 4 # [u, v, s, r]
+
+  process_noise_Q:
+    position: 1.0
+    velocity: 0.01
+    scale_velocity: 0.0001
+
+  measurement_noise_R:
+    position: 1.0
+    scale: 10.0
+    ratio: 1.0
+
+  initial_covariance: 10.0
+
+gating:
+  method: "mahalanobis"
+  chi2_threshold: 9.488 # 95% confidence, df=4
+
+  # 备选阈值
+  thresholds:
+    confidence_95: 9.488
+    confidence_99: 13.277
+
+# ============================================================================
+# Layer 5: 级联匹配配置
+# ============================================================================
+cascade_matching:
+  # Level 1: 高置信人脸
+  level1:
+    enabled: true
+    feature: "face_only"
+    min_face_quality: 0.7
+    cosine_threshold: 0.30 # distance, 即 1-similarity
+
+  # Level 2: 多特征联合
+  level2:
+    enabled: true
+    method: "hungarian"
+    cost_threshold: 0.50
+
+    adaptive_weights:
+      face_clear: # q_face ≥ 0.8
+        face: 0.55
+        reid: 0.30
+        motion: 0.15
+      face_poor: # q_face < 0.5, q_body ≥ 0.7
+        face: 0.15
+        reid: 0.55
+        motion: 0.30
+      fast_motion: # velocity > threshold
+        face: 0.20
+        reid: 0.30
+        motion: 0.50
+      default:
+        face: 0.35
+        reid: 0.40
+        motion: 0.25
+
+  # Level 3: 宽松匹配
+  level3:
+    enabled: true
+    cost_threshold: 0.70
+    result_state: "tentative"
+    weights:
+      face: 0.20
+      reid: 0.30
+      motion: 0.50
+
+# ============================================================================
+# Layer 6: 轨迹管理配置
+# ============================================================================
+track_management:
+  # 状态转换
+  state_machine:
+    tentative_to_confirmed:
+      consecutive_hits: 5
+      min_confidence: 0.65
+
+    confirmed_to_lost:
+      condition: "unmatched"
+
+    lost_to_deleted:
+      max_age: 30 # frames
+
+    tentative_to_deleted:
+      max_age: 3 # frames
+
+  # 外观库
+  appearance_gallery:
+    face:
+      max_size: 8
+      update_quality_threshold: 0.75
+      ema_alpha: 0.85
+      diversity_check: false
+
+    body:
+      max_size: 15
+      update_quality_threshold: 0.60
+      ema_alpha: 0.85
+      diversity_check: true
+
+  # 丢失恢复
+  lost_recovery:
+    short_term:
+      max_frames: 15
+      method: "kalman_prediction"
+
+    long_term:
+      max_frames: 30
+      method: "global_reid"
+      min_similarity: 0.5
+
+  # ID 分配
+  id_assignment:
+    start_id: 1
+
+# ============================================================================
+# 可选: 骨架模块配置
+# ============================================================================
+pose:
+  enabled: false # 默认禁用，按需启用
+  model: "YOLOv8-Pose-Nano"
+  model_path: "models/yolov8n_pose.onnx"
+  input_size: [320, 320]
+
+  # 触发条件
+  trigger:
+    high_iou_pairs: 2 # IoU>0.5 的目标对数
+    low_confidence_frames: 3 # 连续低置信度帧数
+    low_confidence_threshold: 0.5
+    new_target_iou: 0.4
+
+# ============================================================================
+# 性能目标
+# ============================================================================
+performance:
+  latency:
+    face_detect: 15 # ms
+    body_detect: 20 # ms
+    face_embedding: 10 # ms
+    body_embedding: 15 # ms
+    matching: 5 # ms
+    total_pipeline: 80 # ms (PC端参考)
+
+  accuracy:
+    single_person:
+      mota: 0.95
+      idf1: 0.95
+      id_switch: 0.01
+
+    multi_person_crossing:
+      mota: 0.85
+      idf1: 0.85
+      id_switch: 0.05
+
+    multi_person_overlap:
+      mota: 0.78
+      idf1: 0.80
+      id_switch: 0.10
+
+# ============================================================================
+# 调试配置
+# ============================================================================
+debug:
+  enabled: false
+  visualize: false
+  log_level: "INFO"
+  save_features: false
+  profile_latency: false

@@ -407,4 +407,4 @@ multimodal_tracker/
 
 ## 🤝 贡献
 
-欢迎提交 Issue 和 Pull Request。请参阅 [AGENTS.md](AGENTS.md) 了解开发规范。
+欢迎提交 Issue 和 Pull Request。请参阅 [DEVELOPMENT.md](docs/DEVELOPMENT.md) 了解开发规范。
